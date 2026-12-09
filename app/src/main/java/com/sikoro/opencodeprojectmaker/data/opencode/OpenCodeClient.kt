@@ -53,8 +53,14 @@ class OpenCodeClient(
     private val apiKey: String? = null,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
-    private val root = baseUrl.trimEnd('/').toHttpUrlOrNull()
-        ?: throw OpenCodeException("Invalid OpenCode server URL: $baseUrl")
+    private val root: okhttp3.HttpUrl
+
+    init {
+        val check = ServerUrlValidator.validate(baseUrl)
+        require(check.valid) { check.message ?: "Invalid OpenCode server URL" }
+        root = check.normalized!!.toHttpUrlOrNull()
+            ?: throw OpenCodeException("Invalid OpenCode server URL: $baseUrl")
+    }
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -64,7 +70,36 @@ class OpenCodeClient(
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    fun matches(url: String): Boolean = root.toString() == url.trimEnd('/').toHttpUrlOrNull().toString()
+    fun matches(url: String): Boolean {
+        val check = ServerUrlValidator.validate(url)
+        return check.valid && root.toString() == check.normalized
+    }
+
+    suspend fun testConnection(): ConnectionTestResult {
+        val start = System.currentTimeMillis()
+        return try {
+            val providers = providers()
+            val free = freeModels(providers)
+            ConnectionTestResult(
+                ok = true,
+                url = root.toString(),
+                latencyMs = System.currentTimeMillis() - start,
+                providerCount = providers.size,
+                freeModelCount = free.size,
+                message = "Connected to ${root.host} in ${System.currentTimeMillis() - start} ms — " +
+                    "${providers.size} provider(s), $free free model(s). API compatible."
+            )
+        } catch (e: Exception) {
+            val kind = ConnectionDiagnostics.describe(e)
+            ConnectionTestResult(
+                ok = false,
+                url = root.toString(),
+                latencyMs = System.currentTimeMillis() - start,
+                errorKind = kind,
+                message = ConnectionDiagnostics.message(kind, root.toString(), e.message)
+            )
+        }
+    }
 
     private fun Request.Builder.auth(): Request.Builder = apply {
         if (!apiKey.isNullOrBlank()) header("Authorization", "Bearer $apiKey")
