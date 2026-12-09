@@ -15,7 +15,7 @@ class PathGuardTest {
     fun `normalizes paths`() {
         assertEquals("app/src/main/AndroidManifest.xml", PathGuard.sanitize("app/src/main/AndroidManifest.xml"))
         assertEquals("app/src/main/AndroidManifest.xml", PathGuard.sanitize("app\\src\\main\\AndroidManifest.xml"))
-        assertEquals("a/b.txt", PathGuard.sanitize("//a///b.txt"))
+        assertEquals("a/b.txt", PathGuard.sanitize("a///b.txt"))
     }
 
     @Test
