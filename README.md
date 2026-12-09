@@ -63,6 +63,23 @@ The app requires no subscription, billing, or AI credits. It uses the free model
 OpenCode server exposes and switches between them automatically. If every free model is
 unavailable, the project is preserved for later resume.
 
+## Testing generated apps (this repo as test harness)
+
+Every app the project maker generates can be build-tested in this repository's
+**Generated App Test** workflow:
+
+1. Commit the generated project ZIP to `apps/` (e.g. `apps/my-app.zip`) and push —
+   the workflow triggers automatically. Alternatively run the workflow manually
+   and pass a direct `zip_url` to the ZIP.
+2. The workflow verifies the required Android Studio files, then runs a real
+   cloud build: `assembleDebug` + `testDebugUnitTest` with Gradle 8.9 / JDK 17.
+3. Artifacts: `generated-app-apk` (the built APK) and `generated-app-build-logs`
+   (test results and reports). The run summary states pass/fail with build
+   evidence — failures are real failures, never faked.
+
+`apps/sample-generated-app.zip` is a committed fixture that keeps this pipeline
+self-tested.
+
 ## Building this repository
 ```bash
 ./gradlew assembleDebug        # APK at app/build/outputs/apk/debug/
