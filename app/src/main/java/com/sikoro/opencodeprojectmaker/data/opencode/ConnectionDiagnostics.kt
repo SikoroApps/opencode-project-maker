@@ -64,7 +64,7 @@ object ConnectionDiagnostics {
             ConnectionErrorKind.TIMEOUT ->
                 "Connection to $url timed out. The server may be slow or unreachable.$detailSuffix"
             ConnectionErrorKind.AUTH ->
-                "The server rejected the stored API key. Update or clear the key and try again.$detailSuffix"
+                "$url rejected the stored API key. Update or clear the key and try again.$detailSuffix"
             ConnectionErrorKind.NOT_OPENCODE ->
                 "$url answered but /config/providers was not found — this does not look like an OpenCode server.$detailSuffix"
             ConnectionErrorKind.SERVER_ERROR ->
