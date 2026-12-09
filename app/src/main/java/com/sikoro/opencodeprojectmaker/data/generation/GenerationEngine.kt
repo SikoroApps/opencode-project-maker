@@ -71,9 +71,9 @@ class GenerationEngine(
     private val outputParser: OutputParser,
     private val exportManager: ExportManager,
     private val json: Json,
-    private val _progress: MutableStateFlow<GenerationProgress>
+    private val progressFlow: MutableStateFlow<GenerationProgress>
 ) {
-    val progress: StateFlow<GenerationProgress> = _progress
+    val progress: StateFlow<GenerationProgress> = progressFlow
 
     private val validator = ProjectValidator()
 
@@ -93,7 +93,7 @@ class GenerationEngine(
         val appSettings = settings.current()
         stageStatuses = decodeStages(project.stageStatusesJson)
 
-        _progress.value = GenerationProgress(
+        progressFlow.value = GenerationProgress(
             projectId = projectId,
             stage = runCatching { GenerationStage.valueOf(project.stage) }.getOrDefault(GenerationStage.ANALYZE),
             currentProvider = project.currentProvider.orEmpty(),
@@ -159,10 +159,10 @@ class GenerationEngine(
                 var existing = db.generatedFileDao().all(projectId).associate { it.path to it.content }
                 var completed = 0
                 var failed = 0
-                _progress.value = _progress.value.copy(totalTasks = tasks.size)
+                progressFlow.value = progressFlow.value.copy(totalTasks = tasks.size)
                 for (task in tasks.filter { it.status != "DONE" }) {
                     checkCancelled()
-                    _progress.value = _progress.value.copy(currentTask = task.title)
+                    progressFlow.value = progressFlow.value.copy(currentTask = task.title)
                     db.taskDao().upsert(task.copy(status = "RUNNING", updatedAt = now()))
                     try {
                         val response = promptWithFallback(
@@ -192,13 +192,13 @@ class GenerationEngine(
                             task.copy(status = "FAILED", detail = e.message?.take(300).orEmpty(), updatedAt = now())
                         )
                     }
-                    _progress.value = _progress.value.copy(completedTasks = completed, failedTasks = failed)
+                    progressFlow.value = progressFlow.value.copy(completedTasks = completed, failedTasks = failed)
                 }
             }
 
             val currentFiles = db.generatedFileDao().all(projectId).associate { it.path to it.content }
             val validationErrors = validator.validate(currentFiles, project.packageId)
-            _progress.value = _progress.value.copy(
+            progressFlow.value = progressFlow.value.copy(
                 stage = GenerationStage.VALIDATE,
                 stageStatus = StageStatus.RUNNING,
                 validationErrors = validationErrors.map { it.toString() },
@@ -214,7 +214,7 @@ class GenerationEngine(
                 while (errors.isNotEmpty() && round < MAX_REPAIR_ROUNDS) {
                     checkCancelled()
                     round += 1
-                    _progress.value = _progress.value.copy(
+                    progressFlow.value = progressFlow.value.copy(
                         message = "Repair round $round: fixing ${errors.size} validation error(s)"
                     )
                     val filesNow = db.generatedFileDao().all(projectId).associate { it.path to it.content }
@@ -239,7 +239,7 @@ class GenerationEngine(
             }
 
             checkCancelled()
-            _progress.value = _progress.value.copy(
+            progressFlow.value = progressFlow.value.copy(
                 stage = GenerationStage.EXPORT,
                 stageStatus = StageStatus.RUNNING,
                 message = "Exporting project ZIP"
@@ -259,7 +259,7 @@ class GenerationEngine(
             )
 
             persistStages(projectId, GenerationStage.DONE.name, "EXPORTED")
-            _progress.value = _progress.value.copy(
+            progressFlow.value = progressFlow.value.copy(
                 stage = GenerationStage.DONE,
                 stageStatus = StageStatus.DONE,
                 finished = true,
@@ -268,18 +268,18 @@ class GenerationEngine(
                 zip = zipResult,
                 message = "Project exported: ${zipResult.entryCount} files, ${zipResult.sizeBytes / 1024} KB"
             )
-            return _progress.value
+            return progressFlow.value
         } catch (e: OperationCancelled) {
-            persistStages(projectId, _progress.value.stage.name, "PAUSED")
-            _progress.value = _progress.value.copy(
+            persistStages(projectId, progressFlow.value.stage.name, "PAUSED")
+            progressFlow.value = progressFlow.value.copy(
                 finished = true,
                 succeeded = false,
                 message = "Generation paused — open the project to resume"
             )
-            return _progress.value
+            return progressFlow.value
         } catch (e: ValidationFailedException) {
             persistStages(projectId, GenerationStage.BUILD_FIX.name, "FAILED")
-            _progress.value = _progress.value.copy(
+            progressFlow.value = progressFlow.value.copy(
                 stage = GenerationStage.BUILD_FIX,
                 stageStatus = StageStatus.FAILED,
                 finished = true,
@@ -289,15 +289,15 @@ class GenerationEngine(
                 message = "Unresolved validation errors after $MAX_REPAIR_ROUNDS repair rounds. " +
                     "The project is preserved for manual or resumed fixes — no fake success is reported."
             )
-            return _progress.value
+            return progressFlow.value
         } catch (e: Exception) {
-            persistStages(projectId, _progress.value.stage.name, "FAILED")
-            _progress.value = _progress.value.copy(
+            persistStages(projectId, progressFlow.value.stage.name, "FAILED")
+            progressFlow.value = progressFlow.value.copy(
                 finished = true,
                 succeeded = false,
                 message = "Generation failed: ${e.message?.take(400)}"
             )
-            return _progress.value
+            return progressFlow.value
         }
     }
 
@@ -334,7 +334,7 @@ class GenerationEngine(
                     "All free models are unavailable. The project is preserved — resume when a model recovers."
                 )
             attempts += 1
-            _progress.value = _progress.value.copy(
+            progressFlow.value = progressFlow.value.copy(
                 currentProvider = model.providerId,
                 currentModel = model.id,
                 message = "Using ${model.key}"
@@ -342,7 +342,7 @@ class GenerationEngine(
             try {
                 val response = client.prompt(sessionId, model.providerId, model.id, prompt)
                 fallbackEngine.recordSuccess(model)
-                _progress.value.projectId.takeIf { it.isNotEmpty() }?.let { pid ->
+                progressFlow.value.projectId.takeIf { it.isNotEmpty() }?.let { pid ->
                     db.projectDao().get(pid)?.let { project ->
                         db.projectDao().upsert(
                             project.copy(currentProvider = model.providerId, currentModel = model.id, updatedAt = now())
@@ -374,24 +374,24 @@ class GenerationEngine(
     }
 
     private fun noteFallback(model: ModelInfo, kind: FailureKind) {
-        _progress.value = _progress.value.copy(
-            fallbackEvents = _progress.value.fallbackEvents + "Model ${model.key} failed ($kind) — switching models",
+        progressFlow.value = progressFlow.value.copy(
+            fallbackEvents = progressFlow.value.fallbackEvents + "Model ${model.key} failed ($kind) — switching models",
             message = "Model ${model.key} failed ($kind)"
         )
     }
 
     private suspend fun runStage(stage: GenerationStage, forceRun: Boolean = false, block: suspend () -> Unit) {
         if (!forceRun && stageStatuses.stages[stage.name] == StageStatus.DONE.name) {
-            _progress.value = _progress.value.copy(stage = stage, stageStatus = StageStatus.DONE)
+            progressFlow.value = progressFlow.value.copy(stage = stage, stageStatus = StageStatus.DONE)
             return
         }
         checkCancelled()
-        _progress.value = _progress.value.copy(stage = stage, stageStatus = StageStatus.RUNNING, message = stage.name)
+        progressFlow.value = progressFlow.value.copy(stage = stage, stageStatus = StageStatus.RUNNING, message = stage.name)
         stageStatuses.stages[stage.name] = StageStatus.RUNNING.name
         try {
             block()
             stageStatuses.stages[stage.name] = StageStatus.DONE.name
-            _progress.value = _progress.value.copy(stageStatus = StageStatus.DONE)
+            progressFlow.value = progressFlow.value.copy(stageStatus = StageStatus.DONE)
         } catch (e: OperationCancelled) {
             stageStatuses.stages[stage.name] = StageStatus.PENDING.name
             throw e
