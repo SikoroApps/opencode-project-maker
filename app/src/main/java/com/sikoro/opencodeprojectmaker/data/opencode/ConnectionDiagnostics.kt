@@ -59,7 +59,7 @@ object ConnectionDiagnostics {
             ConnectionErrorKind.UNREACHABLE ->
                 "Server unreachable at $url. Check the address and that the OpenCode server is running.$detailSuffix"
             ConnectionErrorKind.BLOCKED_CLEARTEXT ->
-                "Cleartext HTTP to this host is blocked by the network security policy. $detailSuffix".trim() +
+                "Cleartext HTTP to $url is blocked by the network security policy. $detailSuffix".trim() +
                     " " + ServerUrlValidator.HTTPS_HINT
             ConnectionErrorKind.TIMEOUT ->
                 "Connection to $url timed out. The server may be slow or unreachable.$detailSuffix"
