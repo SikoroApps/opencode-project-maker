@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpenCode Project Maker</string>
+    <string name="home_title">Describe your app idea</string>
+    <string name="generate">Generate Android Studio Project</string>
+    <string name="free_models">Free Models</string>
+    <string name="workspace">Project Workspace</string>
+    <string name="export_project">Export</string>
+</resources>
