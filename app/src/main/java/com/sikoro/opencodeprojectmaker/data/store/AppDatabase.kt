@@ -17,7 +17,7 @@ private val Context.dataStore by preferencesDataStore(name = "settings")
 
 @Serializable
 data class AppSettings(
-    val serverUrl: String = "http://10.0.2.2:4096",
+    val serverUrl: String = "",
     val preferredProvider: String = "",
     val preferredModel: String = "",
     val fallbackOrder: List<String> = emptyList(),

@@ -48,6 +48,7 @@ fun HomeScreen(
     val busy by vm.busy.collectAsState()
     val error by vm.error.collectAsState()
     val createdId by vm.lastCreatedProjectId.collectAsState()
+    val serverUrl by vm.serverUrlInput.collectAsState()
 
     var idea by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
@@ -70,14 +71,25 @@ fun HomeScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     status,
-                    color = if (connected) StatusOk else StatusError,
+                    color = if (connected) StatusOk else if (busy) Color.Gray else StatusError,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedButton(onClick = { vm.checkConnection() }, enabled = !busy) {
-                    Text(if (busy) "Checking…" else "Check")
+                OutlinedButton(onClick = { vm.saveAndTestConnection() }, enabled = !busy) {
+                    Text(if (busy) "Testing…" else "Test connection")
                 }
             }
+        }
+        item {
+            OutlinedTextField(
+                value = serverUrl,
+                onValueChange = { vm.onServerUrlChange(it) },
+                label = { Text("OpenCode server URL") },
+                placeholder = { Text("https://opencode.example.com:4096") },
+                supportingText = { Text("HTTPS for production; HTTP only for http://10.0.2.2:4096 (emulator) or localhost.") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
         item {
             OutlinedButton(onClick = onOpenModels) { Text("Free Models") }

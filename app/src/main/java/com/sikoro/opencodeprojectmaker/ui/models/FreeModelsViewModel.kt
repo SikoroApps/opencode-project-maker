@@ -38,7 +38,12 @@ class FreeModelsViewModel(private val container: AppContainer) : ViewModel() {
             error.value = null
             try {
                 val settings = container.settingsStore.current()
-                val client = container.clientFor(settings.serverUrl, container.settingsStore.apiKey(container.secretVault))
+                val check = com.sikoro.opencodeprojectmaker.data.opencode.ServerUrlValidator.validate(settings.serverUrl)
+                if (!check.valid) {
+                    error.value = check.message
+                    return@launch
+                }
+                val client = container.clientFor(check.normalized!!, container.settingsStore.apiKey(container.secretVault))
                 val all = client.providers()
                 providers.value = all
                 freeModels.value = client.freeModels(all)

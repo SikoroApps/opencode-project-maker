@@ -64,7 +64,11 @@ class WorkspaceViewModel(
                 val project = container.database.projectDao().get(projectId)
                     ?: throw IllegalStateException("Project not found")
                 val settings = container.settingsStore.current()
-                val client = container.clientFor(settings.serverUrl, container.settingsStore.apiKey(container.secretVault))
+                val check = com.sikoro.opencodeprojectmaker.data.opencode.ServerUrlValidator.validate(settings.serverUrl)
+                if (!check.valid) {
+                    throw IllegalStateException(check.message ?: "Configure a valid OpenCode server URL in Home first")
+                }
+                val client = container.clientFor(check.normalized!!, container.settingsStore.apiKey(container.secretVault))
                 val engine = engine(client)
                 val result = engine.run(projectId)
                 withContext(Dispatchers.Main) { onFinished(result.succeeded) }

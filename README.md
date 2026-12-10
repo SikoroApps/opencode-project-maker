@@ -88,9 +88,14 @@ self-tested.
 CI runs both on every push; artifacts are uploaded from the Actions run.
 
 ## Using the app
-1. Start an OpenCode server (`opencode serve`) and point the app at its URL (default
-   `http://10.0.2.2:4096` from the emulator).
+1. Start an OpenCode server (`opencode serve`) and enter its URL on the Home screen.
+   **HTTPS is required** for production/LAN servers; cleartext HTTP is permitted only for
+   emulator/loopback dev hosts (`http://10.0.2.2:4096`, `localhost`) via
+   `res/xml/network_security_config.xml` — network security is not weakened globally.
 2. Optionally store an API key — it is encrypted with the Android Keystore.
-3. Check the connection, review Free Models, pick a preferred model.
-4. Describe your app and tap **Generate Android Studio Project**.
-5. Watch progress, resume if interrupted, then share the exported ZIP.
+3. Tap **Test connection** — this checks reachability, latency, and OpenCode API
+   compatibility (`/config/providers`), with clear errors for unreachable servers,
+   blocked HTTP, authentication failures and timeouts.
+4. Review Free Models, pick a preferred model.
+5. Describe your app and tap **Generate Android Studio Project**.
+6. Watch progress, resume if interrupted, then share the exported ZIP.
