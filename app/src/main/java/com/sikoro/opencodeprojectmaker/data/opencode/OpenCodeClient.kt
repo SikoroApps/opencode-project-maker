@@ -5,9 +5,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -20,8 +20,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -36,17 +36,10 @@ data class ModelInfo(
     val key: String get() = "$providerId/$id"
 }
 
-data class ProviderInfo(
-    val id: String,
-    val name: String,
-    val models: List<ModelInfo>
-)
+data class ProviderInfo(val id: String, val name: String, val models: List<ModelInfo>)
 
-class OpenCodeException(
-    message: String,
-    val httpCode: Int? = null,
-    cause: Throwable? = null
-) : Exception(message, cause)
+class OpenCodeException(message: String, val httpCode: Int? = null, cause: Throwable? = null) :
+    Exception(message, cause)
 
 class OpenCodeClient(
     baseUrl: String,
@@ -54,20 +47,21 @@ class OpenCodeClient(
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     private val root: okhttp3.HttpUrl
+    private val isOpenRouter: Boolean
 
     init {
         val check = ServerUrlValidator.validate(baseUrl)
-        require(check.valid) { check.message ?: "Invalid OpenCode server URL" }
+        require(check.valid) { check.message ?: "Invalid API URL" }
         root = check.normalized!!.toHttpUrlOrNull()
-            ?: throw OpenCodeException("Invalid OpenCode server URL: $baseUrl")
+            ?: throw OpenCodeException("Invalid API URL: $baseUrl")
+        isOpenRouter = root.host.equals("openrouter.ai", ignoreCase = true)
     }
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(240, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
-
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     fun matches(url: String): Boolean {
@@ -75,19 +69,49 @@ class OpenCodeClient(
         return check.valid && root.toString() == check.normalized
     }
 
+    private fun Request.Builder.auth(): Request.Builder = apply {
+        if (!apiKey.isNullOrBlank()) header("Authorization", "Bearer $apiKey")
+        header("Accept", "application/json")
+        if (isOpenRouter) {
+            header("HTTP-Referer", "https://github.com/SikoroApps/opencode-project-maker")
+            header("X-Title", "OpenCode Project Maker")
+        }
+    }
+
+    private suspend fun execute(request: Request): JsonObject = withContext(dispatcher) {
+        val (code, text) = suspendCancellableCoroutine { cont ->
+            val call = http.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) = cont.resumeWithException(e)
+                override fun onResponse(call: Call, response: okhttp3.Response) {
+                    val result = response.use { it.code to it.body?.string().orEmpty() }
+                    cont.resume(result)
+                }
+            })
+        }
+        if (code !in 200..299) {
+            val detail = runCatching {
+                json.parseToJsonElement(text).jsonObject["error"]?.toString()
+            }.getOrNull() ?: text.take(350)
+            throw OpenCodeException("API error $code: $detail", httpCode = code)
+        }
+        runCatching { json.parseToJsonElement(text).jsonObject }
+            .getOrElse { throw OpenCodeException("Invalid JSON response: ${it.message}") }
+    }
+
     suspend fun testConnection(): ConnectionTestResult {
         val start = System.currentTimeMillis()
         return try {
-            val providers = providers()
-            val free = freeModels(providers)
+            val all = providers()
+            val free = freeModels(all)
             ConnectionTestResult(
                 ok = true,
                 url = root.toString(),
                 latencyMs = System.currentTimeMillis() - start,
-                providerCount = providers.size,
+                providerCount = all.size,
                 freeModelCount = free.size,
-                message = "Connected to ${root.host} in ${System.currentTimeMillis() - start} ms — " +
-                    "${providers.size} provider(s), $free free model(s). API compatible."
+                message = "Connected to ${if (isOpenRouter) "OpenRouter" else root.host} — ${all.size} provider(s), ${free.size} free model(s)."
             )
         } catch (e: Exception) {
             val kind = ConnectionDiagnostics.describe(e)
@@ -101,129 +125,111 @@ class OpenCodeClient(
         }
     }
 
-    private fun Request.Builder.auth(): Request.Builder = apply {
-        if (!apiKey.isNullOrBlank()) header("Authorization", "Bearer $apiKey")
-        header("Accept", "application/json")
-    }
+    suspend fun providers(): List<ProviderInfo> =
+        if (isOpenRouter) openRouterProviders() else openCodeProviders()
 
-    private suspend fun execute(request: Request): JsonObject = withContext(dispatcher) {
-        val (response, body) = suspendCancellableCoroutine { cont ->
-            val call = http.newCall(request)
-            cont.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) = cont.resumeWithException(e)
-                override fun onResponse(call: Call, response: Response) {
-                    response.use {
-                        val text = runCatching { it.body?.string() }.getOrNull().orEmpty()
-                        cont.resume(response to text)
-                    }
-                }
-            })
-        }
-        if (!response.isSuccessful) {
-            throw OpenCodeException(
-                "OpenCode server error ${response.code}: ${body.take(400)}",
-                httpCode = response.code
-            )
-        }
-        runCatching { json.parseToJsonElement(body).jsonObject }
-            .getOrElse { throw OpenCodeException("Invalid JSON from OpenCode server: ${it.message}") }
-    }
-
-    suspend fun providers(): List<ProviderInfo> {
+    private suspend fun openCodeProviders(): List<ProviderInfo> {
         val body = execute(Request.Builder().url(root.resolve("/config/providers")!!).get().auth().build())
         val array = body["providers"]?.jsonArray
             ?: body["default"]?.jsonObject?.get("providers")?.jsonArray
-            ?: emptyList()
+            ?: JsonArray(emptyList())
         return array.mapNotNull { el ->
             val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
             val id = (obj["id"] as? JsonPrimitive)?.content ?: return@mapNotNull null
             val name = (obj["name"] as? JsonPrimitive)?.content ?: id
-            val modelsJson = obj["models"]
-            val models = when (modelsJson) {
-                is JsonObject -> modelsJson.entries.mapNotNull { (modelId, m) ->
-                    parseModel(modelId, id, runCatching { m.jsonObject }.getOrNull())
-                }
-                else -> emptyList()
-            }
+            val models = (obj["models"] as? JsonObject)?.mapNotNull { (modelId, value) ->
+                val model = runCatching { value.jsonObject }.getOrNull()
+                parseOpenCodeModel(modelId, id, model)
+            }.orEmpty()
             ProviderInfo(id, name, models)
         }
     }
 
-    private fun parseModel(modelId: String, providerId: String, obj: JsonObject?): ModelInfo {
-        val label = (obj?.get("name") as? JsonPrimitive)?.content ?: modelId
-        val free = detectFree(modelId, label, obj)
-        val context = (obj?.get("context_length") as? JsonPrimitive)?.longOrNull
-            ?: (obj?.get("limit")?.let { limit ->
-                (limit as? JsonObject)?.get("context")?.let { (it as? JsonPrimitive)?.longOrNull }
-            })
-        return ModelInfo(
-            id = modelId,
-            providerId = providerId,
-            label = label,
-            isFree = free,
-            contextLength = context
-        )
+    private suspend fun openRouterProviders(): List<ProviderInfo> {
+        val body = execute(Request.Builder().url(root.resolve("/api/v1/models")!!).get().auth().build())
+        val data = body["data"]?.jsonArray ?: JsonArray(emptyList())
+        val models = data.mapNotNull { item ->
+            val obj = runCatching { item.jsonObject }.getOrNull() ?: return@mapNotNull null
+            val id = (obj["id"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+            val pricing = obj["pricing"] as? JsonObject
+            val input = (pricing?.get("prompt") as? JsonPrimitive)?.content?.toDoubleOrNull()
+            val output = (pricing?.get("completion") as? JsonPrimitive)?.content?.toDoubleOrNull()
+            val free = id.endsWith(":free", ignoreCase = true) ||
+                (input != null && output != null && input == 0.0 && output == 0.0)
+            ModelInfo(
+                id = id,
+                providerId = "openrouter",
+                label = (obj["name"] as? JsonPrimitive)?.content ?: id,
+                isFree = free,
+                contextLength = (obj["context_length"] as? JsonPrimitive)?.longOrNull
+            )
+        }
+        return listOf(ProviderInfo("openrouter", "OpenRouter", models))
     }
 
-    private fun detectFree(modelId: String, label: String, obj: JsonObject?): Boolean {
-        val name = "$modelId $label".lowercase()
-        if (name.contains("free")) return true
-        val cost = obj?.get("cost")
-        if (cost is JsonObject) {
-            val input = (cost["input"] as? JsonPrimitive)?.doubleOrNull
-            val output = (cost["output"] as? JsonPrimitive)?.doubleOrNull
-            if (input != null && output != null) return input == 0.0 && output == 0.0
-        }
-        if (obj?.get("price_in") != null || obj?.get("price_out") != null) {
-            val pin = (obj["price_in"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
-            val pout = (obj["price_out"] as? JsonPrimitive)?.doubleOrNull ?: 0.0
-            return pin == 0.0 && pout == 0.0
-        }
-        if (obj?.get("release_date") != null && cost == null) return true
-        return false
+    private fun parseOpenCodeModel(modelId: String, providerId: String, obj: JsonObject?): ModelInfo {
+        val label = (obj?.get("name") as? JsonPrimitive)?.content ?: modelId
+        val cost = obj?.get("cost") as? JsonObject
+        val input = (cost?.get("input") as? JsonPrimitive)?.doubleOrNull
+        val output = (cost?.get("output") as? JsonPrimitive)?.doubleOrNull
+        val free = modelId.contains("free", true) ||
+            (input != null && output != null && input == 0.0 && output == 0.0)
+        val context = (obj?.get("context_length") as? JsonPrimitive)?.longOrNull
+            ?: ((obj?.get("limit") as? JsonObject)?.get("context") as? JsonPrimitive)?.longOrNull
+        return ModelInfo(modelId, providerId, label, free, context)
     }
 
     fun freeModels(all: List<ProviderInfo>): List<ModelInfo> =
         all.flatMap { it.models }.filter { it.isFree }
 
     suspend fun createSession(title: String): String {
-        val payload = """{"title":${JsonPrimitive(title.take(80))}}"""
-        val body = execute(
-            Request.Builder().url(root.resolve("/session")!!)
-                .post(payload.toRequestBody("application/json".toMediaType()))
-                .auth().build()
-        )
+        if (isOpenRouter) return UUID.randomUUID().toString()
+        val payload = JsonObject(mapOf("title" to JsonPrimitive(title.take(80)))).toString()
+        val body = execute(Request.Builder().url(root.resolve("/session")!!)
+            .post(payload.toRequestBody("application/json".toMediaType())).auth().build())
         return (body["id"] as? JsonPrimitive)?.content
             ?: throw OpenCodeException("OpenCode session response missing id")
     }
 
     suspend fun prompt(sessionId: String, providerId: String, modelId: String, text: String): String {
+        if (isOpenRouter) return openRouterPrompt(modelId, text)
         val payload = buildString {
-            append("{\"providerID\":")
-            append(JsonPrimitive(providerId))
-            append(",\"modelID\":")
-            append(JsonPrimitive(modelId))
-            append(",\"parts\":[{\"type\":\"text\",\"text\":")
-            append(JsonPrimitive(text))
+            append("{\"providerID\":").append(JsonPrimitive(providerId))
+            append(",\"modelID\":").append(JsonPrimitive(modelId))
+            append(",\"parts\":[{\"type\":\"text\",\"text\":").append(JsonPrimitive(text))
             append("}]}")
         }
-        val body = execute(
-            Request.Builder().url(root.resolve("/session/$sessionId/message")!!)
-                .post(payload.toRequestBody("application/json".toMediaType()))
-                .auth().build()
-        )
-        return extractText(body)
+        val body = execute(Request.Builder().url(root.resolve("/session/$sessionId/message")!!)
+            .post(payload.toRequestBody("application/json".toMediaType())).auth().build())
+        val parts = body["parts"]?.jsonArray ?: return body.toString()
+        val result = parts.mapNotNull { el ->
+            val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+            if ((obj["type"] as? JsonPrimitive)?.content == "text")
+                (obj["text"] as? JsonPrimitive)?.content else null
+        }.joinToString("\n").trim()
+        return result.ifEmpty { body.toString() }
     }
 
-    private fun extractText(body: JsonObject): String {
-        val parts = body["parts"]?.jsonArray ?: return body.toString()
-        val text = parts.mapNotNull { el ->
-            val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
-            if ((obj["type"] as? JsonPrimitive)?.content == "text") {
-                (obj["text"] as? JsonPrimitive)?.content
-            } else null
-        }.joinToString("\n").trim()
-        return text.ifEmpty { body.toString() }
+    private suspend fun openRouterPrompt(modelId: String, text: String): String {
+        if (apiKey.isNullOrBlank()) throw OpenCodeException("Add your OpenRouter API key in Settings to use OpenRouter.")
+        val payload = JsonObject(mapOf(
+            "model" to JsonPrimitive(modelId),
+            "messages" to JsonArray(listOf(JsonObject(mapOf(
+                "role" to JsonPrimitive("user"),
+                "content" to JsonPrimitive(text)
+            )))),
+            "temperature" to JsonPrimitive(0.2)
+        )).toString()
+        val body = execute(Request.Builder().url(root.resolve("/api/v1/chat/completions")!!)
+            .post(payload.toRequestBody("application/json".toMediaType())).auth().build())
+        val message = body["choices"]?.jsonArray?.firstOrNull()
+            ?.jsonObject?.get("message")?.jsonObject
+        return when (val content = message?.get("content")) {
+            is JsonPrimitive -> content.content
+            is JsonArray -> content.joinToString("\n") { part ->
+                runCatching { part.jsonObject["text"]?.jsonPrimitive?.content }.getOrNull().orEmpty()
+            }
+            else -> throw OpenCodeException("OpenRouter returned no message content.")
+        }
     }
 }
