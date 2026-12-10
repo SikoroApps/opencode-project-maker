@@ -23,7 +23,8 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
     val settings = container.settingsStore.observe()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    val serverUrlInput = MutableStateFlow("")
+    val serverUrlInput = MutableStateFlow("https://openrouter.ai")
+    val apiKeyInput = MutableStateFlow("")
     val connectionStatus = MutableStateFlow("Configure your OpenCode server URL, then test the connection.")
     val connectionTest = MutableStateFlow<ConnectionTestResult?>(null)
     val connected = MutableStateFlow(false)
@@ -33,13 +34,16 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            val saved = container.settingsStore.current().serverUrl
-            if (saved.isNotBlank()) {
-                serverUrlInput.value = saved
-                connectionStatus.value = "Saved server: $saved — tap Test connection to verify."
+            val savedSettings = container.settingsStore.current()
+            serverUrlInput.value = savedSettings.serverUrl.ifBlank { "https://openrouter.ai" }
+            apiKeyInput.value = container.settingsStore.apiKey(container.secretVault).orEmpty()
+            if (savedSettings.serverUrl.isNotBlank()) {
+                connectionStatus.value = "Saved API endpoint: ${savedSettings.serverUrl} — tap Test connection to verify."
             }
         }
     }
+
+    fun onApiKeyChange(key: String) { apiKeyInput.value = key }
 
     fun onServerUrlChange(url: String) {
         serverUrlInput.value = url
@@ -60,7 +64,9 @@ class HomeViewModel(private val container: AppContainer) : ViewModel() {
                 return@launch
             }
             val url = check.normalized!!
-            container.settingsStore.save(container.settingsStore.current().copy(serverUrl = url))
+            val current = container.settingsStore.current()
+            val encryptedKey = if (apiKeyInput.value.isNotBlank()) container.secretVault.encrypt(apiKeyInput.value.trim()) else current.apiKeyEncrypted
+            container.settingsStore.save(current.copy(serverUrl = url, apiKeyEncrypted = encryptedKey))
             try {
                 val client = container.clientFor(url, container.settingsStore.apiKey(container.secretVault))
                 val result = client.testConnection()
