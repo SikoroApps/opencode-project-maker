@@ -27,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.sikoro.opencodeprojectmaker.OpenCodeApp
@@ -49,6 +50,7 @@ fun HomeScreen(
     val error by vm.error.collectAsState()
     val createdId by vm.lastCreatedProjectId.collectAsState()
     val serverUrl by vm.serverUrlInput.collectAsState()
+    val apiKey by vm.apiKeyInput.collectAsState()
 
     var idea by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
@@ -84,9 +86,21 @@ fun HomeScreen(
             OutlinedTextField(
                 value = serverUrl,
                 onValueChange = { vm.onServerUrlChange(it) },
-                label = { Text("OpenCode server URL") },
-                placeholder = { Text("https://opencode.example.com:4096") },
-                supportingText = { Text("HTTPS for production; HTTP only for http://10.0.2.2:4096 (emulator) or localhost.") },
+                label = { Text("AI provider API URL") },
+                placeholder = { Text("https://openrouter.ai") },
+                supportingText = { Text("OpenRouter: https://openrouter.ai · OpenCode: your server HTTPS URL") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        item {
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = { vm.onApiKeyChange(it) },
+                label = { Text("OpenRouter API key") },
+                placeholder = { Text("sk-or-v1-…") },
+                supportingText = { Text("Stored encrypted on this device. Required for generating with OpenRouter.") },
+                visualTransformation = PasswordVisualTransformation(),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
